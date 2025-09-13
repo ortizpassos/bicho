@@ -1,0 +1,289 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+  <meta charset="UTF-8">
+  <title>Sorteio por Grupos - Probabilidades</title>
+  <link href="https://cdn.jsdelivr.net/npm/bootstrap@5.3.0/dist/css/bootstrap.min.css" rel="stylesheet">
+  <style>
+    body {
+      background: #f8f9fa;
+    }
+    .card {
+      border-radius: 15px;
+      box-shadow: 0 4px 8px rgba(0,0,0,0.05);
+    }
+    .table thead {
+      background: #0d6efd;
+      color: #fff;
+    }
+  </style>
+</head>
+<body>
+  <div class="container py-4">
+    <h2 class="mb-4 text-center">📊 Probabilidades em Sorteios por Grupo</h2>
+
+    <!-- Formulário inicial (25 números) -->
+    <div id="initForm" class="card p-3 mb-4">
+      <h5 class="mb-3">🔢 Insira os últimos 5 dias (25 resultados, separados por vírgula)</h5>
+      <textarea id="initInput" class="form-control mb-3" rows="3" placeholder="Ex: 1,5,12,33,..."></textarea>
+      <button class="btn btn-primary" onclick="initProcess()">Calcular Probabilidades</button>
+    </div>
+
+    <!-- Formulário diário (5 números) -->
+    <div id="dailyForm" class="card p-3 mb-4" style="display:none;">
+      <h5 class="mb-3">📅 Insira os 5 resultados do novo dia</h5>
+      <input type="text" id="dailyInput" class="form-control mb-3" placeholder="Ex: 4,7,22,56,91">
+      <button class="btn btn-success" onclick="addDaily()">Atualizar Probabilidades</button>
+    </div>
+
+    <!-- Resultados -->
+    <div id="results" style="display:none;">
+      <div class="card p-3 mb-4">
+        <div class="d-flex justify-content-between align-items-center mb-3">
+          <h5 class="mb-0">📈 Probabilidades por Grupo</h5>
+          <button class="btn btn-sm btn-outline-danger" onclick="resetState()">Limpar dados</button>
+        </div>
+        <div class="table-responsive">
+          <table class="table table-bordered table-sm align-middle text-center">
+            <thead>
+              <tr>
+                <th>Grupo</th>
+                <th>Faixa</th>
+                <th>Frequência</th>
+                <th>Ajustada (Global)</th>
+                <th>S1</th>
+                <th>S2</th>
+                <th>S3</th>
+                <th>S4</th>
+                <th>S5</th>
+              </tr>
+            </thead>
+            <tbody id="probTable"></tbody>
+          </table>
+        </div>
+      </div>
+
+      <div class="card p-3 mb-4">
+        <h5 class="mb-3">🕒 Últimos resultados</h5>
+        <div class="table-responsive">
+          <table class="table table-bordered table-sm align-middle text-center">
+            <thead>
+              <tr>
+                <th>Dia</th>
+                <th>S1</th>
+                <th>S2</th>
+                <th>S3</th>
+                <th>S4</th>
+                <th>S5</th>
+              </tr>
+            </thead>
+            <tbody id="recentTable"></tbody>
+          </table>
+        </div>
+        <small class="text-muted">Mostrando do mais recente para o mais antigo (limite: <span id="recentLimitLabel"></span> dias)</small>
+      </div>
+    </div>
+  </div>
+
+  <script>
+    const totalGroups = 25;
+    const groupSize = 4;
+    // Parâmetros da suavização e decaimento:
+    // - priorStrength: "tamanho de amostra equivalente" da prior simétrica (Dirichlet)
+    // - decay: fator de decaimento por dia (0.90-0.99 recomendado). 1.0 = sem decaimento
+    const config = {
+      priorStrength: 5, // ajuste conforme necessário (ex.: 5, 10)
+      decay: 0.95,      // mais próximo de 1 dá mais peso ao histórico antigo
+      recentLimit: 10   // quantos dias mostrar na tabela de últimos resultados
+    };
+
+    // Estado: histórico em dias (cada dia tem exatamente 5 sorteios)
+    // Mantemos também uma versão achatada para contagens brutas e compatibilidade
+    let days = [];     // Array<Array<number>>
+    let history = [];  // Array<number>
+
+    // Persistência em localStorage
+    const STORAGE_KEYS = {
+      days: 'bicho_days'
+    };
+    function saveState() {
+      try {
+        localStorage.setItem(STORAGE_KEYS.days, JSON.stringify(days));
+      } catch (e) {
+        console.warn('Falha ao salvar no localStorage:', e);
+      }
+    }
+    function loadState() {
+      try {
+        const raw = localStorage.getItem(STORAGE_KEYS.days);
+        if (!raw) return;
+        const parsed = JSON.parse(raw);
+        if (!Array.isArray(parsed)) return;
+        // valida formato: array de arrays com até 5 itens
+        days = parsed.filter(d => Array.isArray(d)).map(d => d.slice(0,5).map(x => parseInt(x)).filter(x => !isNaN(x)));
+        history = days.flat();
+        if (days.length > 0) {
+          calculateProbs();
+          // Ajusta UI para modo já iniciado
+          document.getElementById('initForm').style.display = 'none';
+          document.getElementById('dailyForm').style.display = 'block';
+        }
+      } catch (e) {
+        console.warn('Falha ao carregar do localStorage, ignorando dados corrompidos:', e);
+      }
+    }
+    function resetState() {
+      try {
+        localStorage.removeItem(STORAGE_KEYS.days);
+      } catch {}
+      days = [];
+      history = [];
+      // Reset UI
+      document.getElementById('initForm').style.display = 'block';
+      document.getElementById('dailyForm').style.display = 'none';
+      document.getElementById('results').style.display = 'none';
+      const initInput = document.getElementById('initInput');
+      if (initInput) initInput.value = '';
+      const dailyInput = document.getElementById('dailyInput');
+      if (dailyInput) dailyInput.value = '';
+      // Limpa tabelas
+      const probTable = document.getElementById('probTable');
+      if (probTable) probTable.innerHTML = '';
+      const recentTable = document.getElementById('recentTable');
+      if (recentTable) recentTable.innerHTML = '';
+    }
+
+    function groupOf(num) {
+      return Math.ceil(num / 4);
+    }
+
+    function calculateProbs() {
+      // Contagem bruta por grupo (sem decaimento), útil para referência/contagem
+      const freq = Array(totalGroups).fill(0);
+      history.forEach(num => {
+        const g = groupOf(num);
+        if (g >= 1 && g <= totalGroups) freq[g - 1]++;
+      });
+      const total = history.length;
+
+      // Pesos por dia com decaimento exponencial: dia mais recente tem peso 1.0
+      const nDays = days.length;
+      const decay = Math.max(0, Math.min(1, config.decay));
+      const dayWeights = days.map((_, idx) => Math.pow(decay, (nDays - 1 - idx)));
+
+      // Contagens ponderadas globais e por posição (0..4)
+      const weightedCounts = Array(totalGroups).fill(0);
+      const posWeightedCounts = Array.from({ length: 5 }, () => Array(totalGroups).fill(0));
+      let weightedTotal = 0;
+      const posWeightedTotals = Array(5).fill(0);
+
+      days.forEach((dayDraws, dIdx) => {
+        const w = dayWeights[dIdx] || 0;
+        for (let p = 0; p < 5; p++) {
+          const num = dayDraws[p];
+          const g = groupOf(num);
+          if (g >= 1 && g <= totalGroups) {
+            weightedCounts[g - 1] += w;
+            posWeightedCounts[p][g - 1] += w;
+          }
+          weightedTotal += w;
+          posWeightedTotals[p] += w;
+        }
+      });
+
+      // Suavização Bayesiana com prior simétrica (Dirichlet) de força S
+      const S = Math.max(0, config.priorStrength);
+      const priorPerGroup = S / totalGroups;
+      const adjustedGlobal = Array(totalGroups).fill(0).map((_, i) => {
+        return (weightedCounts[i] + priorPerGroup) / (weightedTotal + S);
+      });
+      const adjustedPos = Array.from({ length: 5 }, (_, p) =>
+        Array(totalGroups).fill(0).map((_, i) => {
+          return (posWeightedCounts[p][i] + priorPerGroup) / (posWeightedTotals[p] + S);
+        })
+      );
+
+      // Renderização da tabela
+      const table = document.getElementById("probTable");
+      table.innerHTML = "";
+
+      for (let g = 1; g <= totalGroups; g++) {
+        const faixa = `${(g - 1) * groupSize + 1} - ${g * groupSize}`;
+        const f = freq[g - 1];
+        const row = `<tr>
+          <td>${g}</td>
+          <td>${faixa}</td>
+          <td>${f}</td>
+          <td>${(adjustedGlobal[g - 1] * 100).toFixed(2)}%</td>
+          <td>${(adjustedPos[0][g - 1] * 100).toFixed(2)}%</td>
+          <td>${(adjustedPos[1][g - 1] * 100).toFixed(2)}%</td>
+          <td>${(adjustedPos[2][g - 1] * 100).toFixed(2)}%</td>
+          <td>${(adjustedPos[3][g - 1] * 100).toFixed(2)}%</td>
+          <td>${(adjustedPos[4][g - 1] * 100).toFixed(2)}%</td>
+        </tr>`;
+        table.innerHTML += row;
+      }
+      document.getElementById("results").style.display = "block";
+      renderRecent();
+    }
+
+    function renderRecent() {
+      const tbody = document.getElementById("recentTable");
+      const limit = Math.max(1, config.recentLimit | 0);
+      document.getElementById("recentLimitLabel").innerText = limit;
+      tbody.innerHTML = "";
+
+      // Percorre do mais recente para o mais antigo, até o limite
+      for (let i = days.length - 1, shown = 0; i >= 0 && shown < limit; i--, shown++) {
+        const d = days[i] || [];
+        const row = `<tr>
+          <td>D${days.length - i}</td>
+          <td>${d[0] ?? '-'}</td>
+          <td>${d[1] ?? '-'}</td>
+          <td>${d[2] ?? '-'}</td>
+          <td>${d[3] ?? '-'}</td>
+          <td>${d[4] ?? '-'}</td>
+        </tr>`;
+        tbody.innerHTML += row;
+      }
+    }
+
+    function initProcess() {
+      const input = document.getElementById("initInput").value.trim();
+      if (!input) return alert("Digite os 25 números separados por vírgula.");
+      const nums = input.split(",").map(x => parseInt(x.trim())).filter(x => !isNaN(x));
+      if (nums.length !== 25) return alert("Você deve informar exatamente 25 números (5 dias × 5 sorteios).");
+
+      // Assumimos que a ordem é do mais antigo ao mais recente (dia 1 ... dia 5)
+      days = [];
+      for (let i = 0; i < 25; i += 5) {
+        days.push(nums.slice(i, i + 5));
+      }
+      history = nums.slice();
+
+      calculateProbs();
+      saveState();
+      document.getElementById("initForm").style.display = "none";
+      document.getElementById("dailyForm").style.display = "block";
+    }
+
+    function addDaily() {
+      const input = document.getElementById("dailyInput").value.trim();
+      if (!input) return alert("Digite os 5 números do novo dia.");
+      const nums = input.split(",").map(x => parseInt(x.trim())).filter(x => !isNaN(x));
+      if (nums.length !== 5) return alert("Você deve informar exatamente 5 números.");
+
+      // Adiciona como um novo dia (mais recente)
+      days.push(nums);
+      history = history.concat(nums);
+
+      calculateProbs();
+      saveState();
+      document.getElementById("dailyInput").value = "";
+    }
+
+    // Carrega estado salvo ao abrir a página
+    document.addEventListener('DOMContentLoaded', loadState);
+  </script>
+</body>
+</html>
